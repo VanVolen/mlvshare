@@ -1,0 +1,43 @@
+[package]
+name = "mlvshare-core"
+version = "1.0.0"
+edition = "2021"
+description = "Screen capture, streaming, input and secure connections for MLV Share"
+
+[dependencies]
+iroh = "1.7"
+iroh-dns = "1.7"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "time", "macros", "io-util", "fs"] }
+futures-util = "0.3"
+tokio-tungstenite = { version = "0.24", default-features = false, features = ["handshake"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+anyhow = "1"
+tracing = "0.1"
+spake2 = "0.4"
+hmac = "0.12"
+sha2 = "0.10"
+argon2 = { version = "0.5", default-features = false, features = ["alloc"] }
+rand = "0.8"
+base64 = "0.22"
+bytes = "1"
+parking_lot = "0.12"
+png = "0.17"
+arboard = { version = "3", default-features = false }
+socket2 = "0.5"
+if-addrs = "0.13"
+subtle = "2"
+
+[dependencies.windows]
+version = "0.62"
+features = [
+  "Win32_Foundation", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi",
+  "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Gdi", "Win32_Media_MediaFoundation", "Win32_Media",
+  "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_System_Ole",
+  "Win32_System_Power", "Win32_System_Threading", "Win32_System_DataExchange", "Win32_System_LibraryLoader",
+  "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_UI_HiDpi", "Win32_Security",
+]
+
+[dev-dependencies]
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+iroh-relay = { version = "1.7", features = ["server"] }

@@ -1,0 +1,12 @@
+node_modules
+target
+dist
+*.log
+e2e-out
+*-setup.exe
+src-tauri/gen/schemas
+.claude
+.env
+.env.*
+*.key
+*.pem
