@@ -47,7 +47,14 @@ pub enum ToHost {
     Button { b: u8, d: bool, x: f64, y: f64 },
     Wheel { dx: i32, dy: i32 },
     /// Hardware scan code, so the host's own keyboard layout applies.
-    Key { s: u16, e: bool, d: bool },
+    /// `l`: the viewer's Caps Lock (1) and Num Lock (2), so both PCs agree.
+    Key {
+        s: u16,
+        e: bool,
+        d: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        l: Option<u8>,
+    },
     ReleaseAll,
     Ack { s: u32 },
     NeedKey,

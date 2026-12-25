@@ -6,7 +6,7 @@ use crate::input::Injector;
 use crate::net::{exporter, path_info, Net};
 use crate::proto::{self, ToHost, ToViewer, MAX_CLIPBOARD, MAX_CONTROL, STREAM_CLIPBOARD, STREAM_FILE, STREAM_VIDEO};
 use crate::stream::{Broadcast, Out};
-use crate::{capture, files};
+use crate::{capture, files, input};
 use anyhow::{bail, Result};
 use iroh::endpoint::{Connection, Incoming, RecvStream, SendStream};
 use parking_lot::Mutex;
@@ -264,6 +264,14 @@ impl Host {
 
     async fn commands(&self, conn: &Connection, mut r: RecvStream, sub: &Arc<crate::stream::Subscriber>, tx: &mpsc::UnboundedSender<ToViewer>, control: bool, may_files: bool) -> Result<()> {
         let mut inj = Injector::default();
+        let mut told: Option<std::time::Instant> = None;
+        let mut warn = |text: &str| {
+            if told.is_none_or(|t| t.elapsed() > Duration::from_secs(8)) {
+                told = Some(std::time::Instant::now());
+                let _ = tx.send(ToViewer::Notice { text: text.into() });
+            }
+        };
+        const ADMIN: &str = "This program runs as administrator, so Windows ignores your mouse and keyboard in it. To allow it, someone at that PC has to choose Restart as administrator in MLV Share, under This PC.";
         let place = |inj: &Injector, x, y| {
             if let Some(d) = self.broadcast.current() {
                 inj.moved(&d, x, y);
@@ -298,9 +306,21 @@ impl Host {
                 ToHost::Button { b, d, x, y } => {
                     place(&inj, x, y);
                     inj.button(b, d);
+                    if d && input::blocked(true) {
+                        warn(ADMIN);
+                    }
                 }
                 ToHost::Wheel { dx, dy } => inj.wheel(dx, dy),
-                ToHost::Key { s, e, d } => inj.key(s, e, d),
+                ToHost::Key { s, d: true, .. } if inj.would_lock(s) => warn("MLV Share did not lock that PC, because the lock screen cannot be shared and you could not get back in."),
+                ToHost::Key { s, e, d, l } => {
+                    if let (true, Some(l)) = (d, l) {
+                        inj.match_locks(s, e, l);
+                    }
+                    inj.key(s, e, d);
+                    if d && input::blocked(false) {
+                        warn(ADMIN);
+                    }
+                }
                 ToHost::ReleaseAll => inj.release_all(),
                 ToHost::GetFiles => {}
             }

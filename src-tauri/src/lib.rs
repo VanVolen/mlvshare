@@ -244,25 +244,17 @@ struct Bridge {
 #[tauri::command]
 async fn session_open(w: WebviewWindow, st: State<'_, App>) -> Res<Bridge> {
     let (s, address) = st.views.lock().get(w.label()).map(|v| (v.session.clone(), v.address.clone())).ok_or("This session has ended.")?;
-    if w.is_focused().unwrap_or(false) {
-        focus(&s, true);
-    }
     Ok(Bridge { url: s.bridge().await.map_err(text)?, address })
 }
 
-fn focus(s: &Arc<Session>, on: bool) {
-    if on && matches!(s.info, ToViewer::Info { control: true, .. }) {
-        keys::grab(s.clone());
-    } else {
-        keys::release(s);
-    }
-}
-
-/// View-only mode in the session window: system shortcuts stay here.
+/// Whether the keyboard belongs to the other PC while this window is in
+/// front: not in view-only mode, nor once the session has ended.
 #[tauri::command]
 fn session_grab(w: WebviewWindow, st: State<'_, App>, on: bool) {
     if let Some(v) = st.views.lock().get(w.label()) {
-        focus(&v.session, on);
+        if let Ok(h) = w.hwnd() {
+            keys::set(h.0 as isize, &v.session, on && matches!(v.session.info, ToViewer::Info { control: true, .. }));
+        }
     }
 }
 
@@ -371,10 +363,11 @@ fn on_window(w: &tauri::Window, e: &WindowEvent) {
         }
         ("hostbar", WindowEvent::CloseRequested { api, .. }) => api.prevent_close(),
         (l, e) if l.starts_with("session-") => {
+            let hwnd = w.hwnd().map(|h| h.0 as isize).unwrap_or(0);
             if let WindowEvent::Destroyed = e {
                 let gone = st.views.lock().remove(l);
                 if let Some(v) = gone {
-                    keys::release(&v.session);
+                    keys::set(hwnd, &v.session, false);
                     v.session.close();
                 }
                 return;
@@ -382,11 +375,9 @@ fn on_window(w: &tauri::Window, e: &WindowEvent) {
             let views = st.views.lock();
             let Some(v) = views.get(l) else { return };
             match e {
-                WindowEvent::Focused(on) => {
-                    focus(&v.session, *on);
-                    if !*on {
-                        v.session.send(ToHost::ReleaseAll);
-                    }
+                WindowEvent::Focused(false) => {
+                    keys::blur(hwnd);
+                    v.session.send(ToHost::ReleaseAll);
                 }
                 WindowEvent::DragDrop(DragDropEvent::Drop { paths, .. }) => {
                     if matches!(v.session.info, ToViewer::Info { files: true, .. }) {
@@ -413,7 +404,9 @@ pub fn run() {
     // After an update the app shows itself, even if it had started hidden.
     let hidden = std::env::args().any(|a| a == "--hidden") && !std::env::args().any(|a| a == update::SHOW);
 
-    let mut b = tauri::Builder::default();
+    // Raw keyboard input for the focused window, on by default, would keep the
+    // hook in keys.rs from being called. Nothing here uses it.
+    let mut b = tauri::Builder::default().device_event_filter(tauri::DeviceEventFilter::Always);
     if own_data.is_none() {
         b = b.plugin(tauri_plugin_single_instance::init(|app, _, _| show_main(app)));
     }

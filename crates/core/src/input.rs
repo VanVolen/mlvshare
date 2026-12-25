@@ -3,7 +3,56 @@
 use crate::proto::DisplayInfo;
 use std::collections::HashSet;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
-use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN};
+use windows::Win32::Foundation::{CloseHandle, HWND, POINT};
+use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
+use windows::Win32::System::Threading::{OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION};
+use windows::Win32::UI::Shell::IsUserAnAdmin;
+use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindowThreadProcessId, WindowFromPoint, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN};
+
+/// Marks what this program plays, to tell it from real input.
+pub const INJECTED: usize = 0x4D4C_5653;
+
+/// Caps Lock (1) and Num Lock (2) on this PC.
+pub fn locks() -> u8 {
+    let on = |k: VIRTUAL_KEY| unsafe { GetKeyState(k.0 as i32) } as u8 & 1;
+    on(VK_CAPITAL) | on(VK_NUMLOCK) << 1
+}
+
+/// Windows drops input for a program running as administrator unless this one
+/// does too. `mouse`: the window under the pointer, otherwise the active one.
+pub fn blocked(mouse: bool) -> bool {
+    unsafe {
+        if IsUserAnAdmin().as_bool() {
+            return false;
+        }
+        let w = if mouse {
+            let mut p = POINT::default();
+            let _ = GetCursorPos(&mut p);
+            WindowFromPoint(p)
+        } else {
+            GetForegroundWindow()
+        };
+        w != HWND::default() && elevated(w)
+    }
+}
+
+unsafe fn elevated(w: HWND) -> bool {
+    let mut pid = 0;
+    GetWindowThreadProcessId(w, Some(&mut pid));
+    let Ok(p) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return false };
+    let mut token = Default::default();
+    let opened = OpenProcessToken(p, TOKEN_QUERY, &mut token);
+    let _ = CloseHandle(p);
+    // Asking an administrator's program is itself refused.
+    if opened.is_err() {
+        return true;
+    }
+    let mut e = TOKEN_ELEVATION::default();
+    let mut n = 0;
+    let r = GetTokenInformation(token, TokenElevation, Some((&raw mut e).cast()), size_of::<TOKEN_ELEVATION>() as u32, &mut n);
+    let _ = CloseHandle(token);
+    r.is_ok() && e.TokenIsElevated != 0
+}
 
 #[derive(Default)]
 pub struct Injector {
@@ -11,14 +60,27 @@ pub struct Injector {
     buttons: HashSet<u8>,
 }
 
+/// For tests: write down the input instead of playing it.
+fn dry() -> bool {
+    static DRY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *DRY.get_or_init(|| std::env::var_os("MLVSHARE_DRY").is_some())
+}
+
 fn send(i: INPUT) {
+    if dry() {
+        if i.r#type == INPUT_KEYBOARD {
+            let k = unsafe { i.Anonymous.ki };
+            tracing::info!("dry key {:x} {}{}", k.wScan, if k.dwFlags.contains(KEYEVENTF_EXTENDEDKEY) { "ext " } else { "" }, if k.dwFlags.contains(KEYEVENTF_KEYUP) { "up" } else { "down" });
+        }
+        return;
+    }
     unsafe { SendInput(&[i], std::mem::size_of::<INPUT>() as i32) };
 }
 
 fn mouse(dx: i32, dy: i32, data: i32, flags: MOUSE_EVENT_FLAGS) {
     send(INPUT {
         r#type: INPUT_MOUSE,
-        Anonymous: INPUT_0 { mi: MOUSEINPUT { dx, dy, mouseData: data as u32, dwFlags: flags, time: 0, dwExtraInfo: 0 } },
+        Anonymous: INPUT_0 { mi: MOUSEINPUT { dx, dy, mouseData: data as u32, dwFlags: flags, time: 0, dwExtraInfo: INJECTED } },
     });
 }
 
@@ -79,6 +141,24 @@ impl Injector {
         }
     }
 
+    /// Switches Caps Lock or Num Lock if the viewer's differs and this key
+    /// depends on it.
+    pub fn match_locks(&mut self, scan: u16, extended: bool, want: u8) {
+        let (bit, lock) = match scan {
+            0x47..=0x53 if !extended => (2, (0x45, true)),
+            _ => (1, (0x3A, false)),
+        };
+        if (locks() ^ want) & bit != 0 {
+            self.key(lock.0, lock.1, true);
+            self.key(lock.0, lock.1, false);
+        }
+    }
+
+    /// Win+L: the lock screen cannot be shared, so nobody could get back in.
+    pub fn would_lock(&self, scan: u16) -> bool {
+        scan == 0x26 && (self.keys.contains(&(0x5B, true)) || self.keys.contains(&(0x5C, true)))
+    }
+
     pub fn key(&mut self, scan: u16, extended: bool, down: bool) {
         if scan == 0 || scan > 0xFF {
             return;
@@ -89,13 +169,15 @@ impl Injector {
             return;
         }
         let mut flags = KEYEVENTF_SCANCODE;
-        if extended {
+        // Num Lock arrives as extended 0x45 and Pause as plain; SendInput has
+        // them the other way round.
+        if extended != (scan == 0x45) {
             flags |= KEYEVENTF_EXTENDEDKEY;
         }
         if !down {
             flags |= KEYEVENTF_KEYUP;
         }
-        send(INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VIRTUAL_KEY(0), wScan: scan, dwFlags: flags, time: 0, dwExtraInfo: 0 } } });
+        send(INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VIRTUAL_KEY(0), wScan: scan, dwFlags: flags, time: 0, dwExtraInfo: INJECTED } } });
     }
 
     pub fn release_all(&mut self) {

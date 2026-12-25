@@ -1,25 +1,28 @@
 // Runs two copies of the built app on this PC, connects one to the other and
-// checks picture, delay and pointer. Usage: node scripts/e2e.mjs [outDir]
-// Presses no keys and clicks nothing on the desktop itself; it moves the
-// pointer once and puts it back.
+// checks picture, delay, mouse and typing. Usage: node scripts/e2e.mjs [keys]
+// Moves the real pointer and clicks and types in its own small window at the
+// left edge of the screen for a few seconds. Leave the mouse alone meanwhile.
 import { spawn, execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, openSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 const exe = resolve("target/release/MLV Share.exe");
-const out = resolve(process.argv[2] ?? "e2e-out");
+// "keys" tests the system shortcuts instead of mouse and typing.
+const keysOnly = process.argv[2] === "keys";
+const out = resolve("e2e-out");
 mkdirSync(out, { recursive: true });
 const base = mkdtempSync(join(tmpdir(), "mlvshare-e2e-"));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const kids = [];
+let target;
 
 function start(name, port) {
   const dir = join(base, name);
   mkdirSync(dir);
   const log = openSync(join(out, `${name}.log`), "w");
   const p = spawn(exe, [], {
-    env: { ...process.env, NO_COLOR: "1", MLVSHARE_DATA: dir, WEBVIEW2_USER_DATA_FOLDER: join(dir, "web"), WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}` },
+    env: { ...process.env, NO_COLOR: "1", ...(keysOnly && name === "host" && { MLVSHARE_DRY: "1" }), MLVSHARE_DATA: dir, MLVSHARE_PORT: name === "host" ? "47797" : "47798", WEBVIEW2_USER_DATA_FOLDER: join(dir, "web"), WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}` },
     stdio: ["ignore", log, log],
   });
   kids.push(p);
@@ -101,7 +104,7 @@ try {
   const password = await host.eval(`document.querySelector(".font-mono").innerText`);
 
   results.foundOnNetwork = await viewer.eval(`document.body.innerText.includes("·")`);
-  await viewer.type("form input", "127.0.0.1");
+  await viewer.type("form input", "127.0.0.1:47797");
   await viewer.eval(`document.querySelector("form").requestSubmit()`);
   await sleep(300);
   await viewer.type("#pw", "wrong-one");
@@ -117,6 +120,13 @@ try {
   results.msToPicture = Date.now() - t;
   await sleep(6000);
   results.stats = await s.eval(`document.querySelector("header span[title]")?.title + " | " + document.querySelector("header span[title]")?.innerText`);
+  if (keysOnly) {
+    results.front = execFileSync("powershell", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", resolve("scripts/press.ps1"), String(kids[1].pid), process.argv[3] ?? ""], { encoding: "utf8" }).trim();
+    await sleep(300);
+    results.notes = await s.eval(`document.querySelector("[aria-live]").innerText`);
+    results.keys = readFileSync(join(out, "host.log"), "utf8").split("\n").filter((l) => l.includes("dry key")).map((l) => l.split("dry key ")[1].trim()).join(", ");
+    throw "done";
+  }
   results.cursor = await s.eval(`getComputedStyle(document.querySelector("canvas")).cursor.slice(0, 40)`);
   // Shows whatever is on this desktop, so only on request.
   if (process.env.SHOT_SESSION) await s.shot("5-session");
@@ -130,6 +140,52 @@ try {
   await s.cmd("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
   await sleep(150);
   results.pointer = ps(`Add-Type -A System.Windows.Forms; Add-Type -Name D -Namespace W -M '[DllImport("user32.dll")] public static extern bool SetProcessDPIAware();'; [void][W.D]::SetProcessDPIAware(); $p=[Windows.Forms.Cursor]::Position; $b=[Windows.Forms.Screen]::PrimaryScreen.Bounds; "at $($p.X),$($p.Y) on $($b.Width)x$($b.Height), want one twentieth"; [Windows.Forms.Cursor]::Position=New-Object Drawing.Point(${before})`);
+
+  // Use an ordinary program: click, right-click, double-click, drag, scroll, type.
+  const seen = join(out, "target.log");
+  rmSync(seen, { force: true });
+  target = spawn("powershell", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", resolve("scripts/target.ps1"), seen], { stdio: "ignore" });
+  const log = () => (existsSync(seen) ? readFileSync(seen, "utf8").split("\n").filter(Boolean) : []);
+  const [, bx, by, sw, sh] = (await until("test window", async () => log().find((l) => l.startsWith("ready")))).split(" ").map(Number);
+  await sleep(300);
+  const rect = await s.eval(`(() => { const r = document.querySelector("canvas").getBoundingClientRect(); return [r.left, r.top, r.width, r.height]; })()`);
+  // px, py: offset in screen pixels from the test window's button.
+  let bits = 0;
+  const mouse = (type, px, py, button = "none", clickCount = 0) => {
+    const bit = { none: 0, left: 1, right: 2, middle: 4 }[button];
+    bits = type === "mousePressed" ? bits | bit : type === "mouseReleased" ? bits & ~bit : bits;
+    return s.cmd("Input.dispatchMouseEvent", { type, x: rect[0] + ((bx + px + 0.5) / sw) * rect[2], y: rect[1] + ((by + py + 0.5) / sh) * rect[3], button, buttons: bits, clickCount });
+  };
+  const click = async (px, py, button = "left", n = 1) => {
+    await mouse("mouseMoved", px, py);
+    for (let i = 1; i <= n; i++) {
+      await mouse("mousePressed", px, py, button, i);
+      await mouse("mouseReleased", px, py, button, i);
+    }
+    await sleep(250);
+  };
+  await click(100, 20);
+  await click(100, 150);
+  await click(100, 150, "right");
+  await sleep(500);
+  await click(60, 200, "left", 2);
+  await mouse("mouseMoved", 20, 120);
+  await mouse("mousePressed", 20, 120, "left", 1);
+  for (let i = 1; i <= 10; i++) (await mouse("mouseMoved", 20 + i * 15, 120 + i * 10), await sleep(16));
+  await mouse("mouseReleased", 170, 220, "left", 1);
+  await sleep(250);
+  await s.cmd("Input.dispatchMouseEvent", { type: "mouseWheel", x: rect[0] + ((bx + 100) / sw) * rect[2], y: rect[1] + ((by + 150) / sh) * rect[3], deltaX: 0, deltaY: -120 });
+  await click(100, 60);
+  const key = async (code, name, vk, mod = 0) => {
+    await s.cmd("Input.dispatchKeyEvent", { type: "rawKeyDown", code, key: name, windowsVirtualKeyCode: vk, modifiers: mod });
+    await s.cmd("Input.dispatchKeyEvent", { type: "keyUp", code, key: name, windowsVirtualKeyCode: vk, modifiers: mod });
+  };
+  for (const c of "MLV") await key(`Key${c}`, c.toLowerCase(), c.charCodeAt(0));
+  await sleep(400);
+  results.used = log().slice(1);
+  results.heldAfter = ps(`Add-Type -A System.Windows.Forms; [Windows.Forms.Control]::MouseButtons`);
+  target.kill();
+  ps(`Add-Type -A System.Windows.Forms; [Windows.Forms.Cursor]::Position=New-Object Drawing.Point(${before})`);
 
   await (await Page.open(9331, `document.body.innerText.includes("controlling this PC")`)).click("Disconnect");
   results.afterKick = await until("end message", () => s.eval(`document.body.innerText.match(/The person at.*session\\./)?.[0]`));
@@ -146,9 +202,11 @@ try {
   await ask.click("Decline");
   results.declined = await until("declined", () => viewer.eval(`document.querySelector("[role=alert]")?.innerText`));
 } catch (e) {
-  results.failed = String(e);
+  if (e !== "done") results.failed = String(e);
 } finally {
-  for (const k of kids) k.kill();
+  target?.kill();
+  // Viewer first, so the host releases whatever is still held down.
+  for (const k of kids.reverse()) (k.kill(), await sleep(700));
   await sleep(1500);
   try { rmSync(base, { recursive: true, force: true }); } catch {}
 }

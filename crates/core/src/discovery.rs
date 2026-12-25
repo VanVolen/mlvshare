@@ -43,7 +43,9 @@ fn socket(port: u16) -> Result<UdpSocket> {
 /// the list; a question to this PC's own IP is a broadcast too on the wire,
 /// so hiding also turns off connecting by IP.
 pub async fn answer(beacon: impl Fn() -> Option<Beacon>) -> Result<()> {
-    let s = socket(PORT).context("discovery port is in use")?;
+    // Another port lets a test copy run next to an installed one.
+    let port = std::env::var("MLVSHARE_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(PORT);
+    let s = socket(port).context("discovery port is in use")?;
     let mut buf = [0; 1500];
     loop {
         // Windows reports earlier unreachable receivers as errors here.

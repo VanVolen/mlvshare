@@ -46,7 +46,7 @@ export function SessionView() {
   const note = useCallback((text: string) => {
     const id = Date.now() + Math.random();
     setNotes((n) => [...n.slice(-3), { id, text }]);
-    window.setTimeout(() => setNotes((n) => n.filter((x) => x.id !== id)), 5000);
+    window.setTimeout(() => setNotes((n) => n.filter((x) => x.id !== id)), 5000 + text.length * 40);
   }, []);
 
   useEffect(() => {
@@ -111,37 +111,62 @@ export function SessionView() {
   useEffect(() => {
     const c = canvas.current!;
     if (!control) return;
+    // The page only reports a second button as a change during a move, and
+    // cancelling pointerdown stops mouse events altogether. So compare which
+    // buttons are down with what the other PC was told.
+    let down = 0;
+    let last = { x: 0, y: 0 };
+    const buttons = (now: number) => {
+      [1, 4, 2, 8, 16].forEach((bit, b) => {
+        if ((now ^ down) & bit) send({ t: "button", b, d: !!(now & bit), ...last });
+      });
+      down = now;
+    };
     const move = (e: PointerEvent) => {
       lastMove.current = performance.now();
       if (dot.current) dot.current.style.display = "none";
-      send({ t: "move", ...at(e) });
+      last = at(e);
+      send({ t: "move", ...last });
+      // A drag that began outside the picture is not for the other PC.
+      if (down) buttons(e.buttons);
     };
-    const down = (e: PointerEvent) => {
+    const press = (e: PointerEvent) => {
       e.preventDefault();
       c.setPointerCapture(e.pointerId);
-      send({ t: "button", b: e.button, d: true, ...at(e) });
+      last = at(e);
+      buttons(e.buttons);
     };
-    // With one button already down, further ones arrive as mouse events only.
-    const mdown = (e: MouseEvent) => e.buttons !== 1 << [0, 2, 1, 3, 4][e.button]! && send({ t: "button", b: e.button, d: true, ...at(e) });
-    const up = (e: MouseEvent) => send({ t: "button", b: e.button, d: false, ...at(e) });
+    const lift = (e: PointerEvent) => {
+      if (!down) return;
+      last = at(e);
+      buttons(e.buttons);
+    };
+    const lost = () => buttons(0);
     const wheel = (e: WheelEvent) => {
       e.preventDefault();
       const w = e as WheelEvent & { wheelDeltaX: number; wheelDeltaY: number };
-      send({ t: "wheel", dx: Math.round(-w.wheelDeltaX), dy: Math.round(w.wheelDeltaY) });
+      let [dx, dy] = [Math.round(-w.wheelDeltaX), Math.round(w.wheelDeltaY)];
+      // Shift turned it sideways here; the other PC sees Shift itself.
+      if (e.shiftKey && !dy) [dx, dy] = [0, -dx];
+      send({ t: "wheel", dx, dy });
     };
+    // Normally Rust takes the keys before the page sees them (keys.rs).
     const key = (d: boolean) => (e: KeyboardEvent) => {
       const k = scan(e.code);
-      if (!k) return;
+      if (!k || e.code.endsWith("Lock")) return;
       e.preventDefault();
       e.stopPropagation();
-      send({ t: "key", ...k, d });
+      send({ t: "key", ...k, d, l: (e.getModifierState("CapsLock") ? 1 : 0) | (e.getModifierState("NumLock") ? 2 : 0) });
     };
     const kd = key(true), ku = key(false);
-    const release = () => send({ t: "releaseAll" });
+    const release = () => {
+      down = 0;
+      send({ t: "releaseAll" });
+    };
     c.addEventListener("pointermove", move);
-    c.addEventListener("pointerdown", down);
-    c.addEventListener("mousedown", mdown);
-    window.addEventListener("mouseup", up);
+    c.addEventListener("pointerdown", press);
+    c.addEventListener("pointerup", lift);
+    c.addEventListener("lostpointercapture", lost);
     c.addEventListener("wheel", wheel, { passive: false });
     window.addEventListener("keydown", kd, true);
     window.addEventListener("keyup", ku, true);
@@ -149,9 +174,9 @@ export function SessionView() {
     return () => {
       release();
       c.removeEventListener("pointermove", move);
-      c.removeEventListener("pointerdown", down);
-      c.removeEventListener("mousedown", mdown);
-      window.removeEventListener("mouseup", up);
+      c.removeEventListener("pointerdown", press);
+      c.removeEventListener("pointerup", lift);
+      c.removeEventListener("lostpointercapture", lost);
       c.removeEventListener("wheel", wheel);
       window.removeEventListener("keydown", kd, true);
       window.removeEventListener("keyup", ku, true);
@@ -159,13 +184,9 @@ export function SessionView() {
     };
   }, [control, send]);
 
-  // Win, Alt+Tab and the like: only while this window controls the other PC.
+  // All keys, Win+D and Alt+Tab included, while this window is in front.
   useEffect(() => {
-    const un = getCurrentWindow().onFocusChanged((e) => e.payload && !controlRef.current && void api.sessionGrab(false));
-    return () => void un.then((f) => f());
-  }, []);
-  useEffect(() => {
-    if (info) void api.sessionGrab(control && document.hasFocus());
+    if (info) void api.sessionGrab(control);
   }, [control, info]);
 
   const pickQuality = (q: Q, f: number) => {

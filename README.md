@@ -20,7 +20,7 @@ How to publish a version: [docs/UPDATES.md](docs/UPDATES.md).
 
 To reach a PC with nobody at it: set a **permanent password** under This PC, turn on **Start with Windows** in Settings, and turn off sleep in Windows on that PC.
 
-In a session: drop files on the window to send them (they land in Downloads\MLV Share), text copied on one side can be pasted on the other, and the toolbar has display, quality, view only and full screen. In full screen, move the pointer to the top edge to get the toolbar back.
+In a session, while its window is in front, every key goes to the other PC, including Win+D, Alt+Tab and Ctrl+Esc. Two stay out: Ctrl+Alt+Del always belongs to your own PC, and Win+L is not passed on, because the lock screen cannot be shared. To get back to your own PC, click outside the session window or use its buttons. Drop files on the window to send them (they land in Downloads\MLV Share), text copied on one side can be pasted on the other, and the toolbar has display, quality, view only and full screen. In full screen, move the pointer to the top edge to get the toolbar back.
 
 ## Use it from anywhere
 
@@ -92,4 +92,4 @@ cargo run -p mlvshare-core --example probe -- ip
 node scripts/e2e.mjs
 ```
 
-`probe` streams this PC to itself (`ip`, `ask`, `number` or `relay`). `e2e.mjs` does the same with two copies of the finished app and saves screenshots to `e2e-out`.
+`probe` streams this PC to itself (`ip`, `ask`, `number` or `relay`). `e2e.mjs` does the same with two copies of the finished app, uses a small test window with mouse and keyboard, and saves screenshots to `e2e-out`. `e2e.mjs keys` tests the system shortcuts. Leave mouse and keyboard alone while they run.
