@@ -1,6 +1,6 @@
 [package]
 name = "mlvshare"
-version = "1.1.0"
+version = "1.1.1"
 description = "MLV Share: fast, private remote desktop for Studio MLV"
 authors = ["Studio MLV"]
 edition = "2021"
